@@ -20,10 +20,14 @@ enum Command {
         json: bool,
     },
     Mode {
+        #[arg(long)]
+        slot: Option<u8>,
         #[command(subcommand)]
         action: Option<ModeAction>,
     },
     Haptic {
+        #[arg(long)]
+        slot: Option<u8>,
         #[command(subcommand)]
         haptic: HapticCommand,
     },
@@ -102,61 +106,97 @@ fn main() -> scd::Result<()> {
         }
         Command::Status { json: false } => {
             let status = client.status()?;
-            println!("connected: {}", status.connected);
-            println!("mode: {}", status.mode);
-            if let Some(device) = status.device {
-                println!("device: {device}");
-            }
-            if let Some(battery) = status.battery_percent {
-                println!(
-                    "battery: {battery}%{}",
-                    if status.charging == Some(true) {
-                        " (charging)"
-                    } else {
-                        ""
+            if status.controllers.is_empty() {
+                println!("connected: false");
+            } else {
+                for controller in status.controllers {
+                    println!("slot {}: {}", controller.slot, controller.device);
+                    println!("  mode: {}", controller.mode);
+                    if let Some(battery) = controller.battery_percent {
+                        println!(
+                            "  battery: {battery}%{}",
+                            if controller.charging == Some(true) {
+                                " (charging)"
+                            } else {
+                                ""
+                            }
+                        );
                     }
-                );
+                }
             }
         }
-        Command::Mode { action: None } => println!("{}", client.status()?.mode),
+        Command::Mode { slot, action: None } => {
+            let status = client.status()?;
+            if let Some(slot) = slot {
+                let controller = status
+                    .controllers
+                    .into_iter()
+                    .find(|controller| controller.slot == slot)
+                    .ok_or_else(|| {
+                        scd::Error::message(format!("controller slot {slot} is not connected"))
+                    })?;
+                println!("{}", controller.mode);
+            } else {
+                match status.controllers.as_slice() {
+                    [] => return Err(scd::Error::message("no controller connected")),
+                    [controller] => println!("{}", controller.mode),
+                    controllers => {
+                        for controller in controllers {
+                            println!("slot {}: {}", controller.slot, controller.mode);
+                        }
+                    }
+                }
+            }
+        }
         Command::Mode {
+            slot,
             action: Some(ModeAction::Set { name }),
-        } => client.set_mode(name)?,
+        } => client.set_mode(slot, name)?,
         Command::Mode {
+            slot,
             action: Some(ModeAction::Next),
-        } => client.next_mode()?,
-        Command::Haptic { haptic } => match haptic {
+        } => client.next_mode(slot)?,
+        Command::Haptic { slot, haptic } => match haptic {
             HapticCommand::Tone {
                 frequency,
                 duration_ms,
                 gain,
-            } => client.play_haptic(Haptic::Tone {
-                gain,
-                frequency,
-                duration_ms,
-            })?,
+            } => client.play_haptic(
+                slot,
+                Haptic::Tone {
+                    gain,
+                    frequency,
+                    duration_ms,
+                },
+            )?,
             HapticCommand::Sweep {
                 start_frequency,
                 end_frequency,
                 duration_ms,
                 gain,
-            } => client.play_haptic(Haptic::LogSweep {
-                gain,
-                duration_ms,
-                start_frequency,
-                end_frequency,
-            })?,
+            } => client.play_haptic(
+                slot,
+                Haptic::LogSweep {
+                    gain,
+                    duration_ms,
+                    start_frequency,
+                    end_frequency,
+                },
+            )?,
             HapticCommand::Pulse {
                 on_us,
                 off_us,
                 repeat,
-            } => client.play_haptic(Haptic::Pulse {
-                on_us,
-                off_us,
-                repeat,
-            })?,
+            } => client.play_haptic(
+                slot,
+                Haptic::Pulse {
+                    on_us,
+                    off_us,
+                    repeat,
+                },
+            )?,
             HapticCommand::Script { script, gain } => {
-                client.play_haptic(Haptic::Script { script, gain })?
+                client.play_haptic(slot, Haptic::Script { script, gain })?
             }
         },
         Command::Config {

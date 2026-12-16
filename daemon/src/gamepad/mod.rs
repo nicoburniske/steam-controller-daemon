@@ -15,10 +15,10 @@ pub enum VirtualGamepad {
 }
 
 impl VirtualGamepad {
-    pub fn new(kind: Gamepad) -> Result<Self> {
+    pub fn new(kind: Gamepad, slot: usize) -> Result<Self> {
         match kind {
             Gamepad::Xbox => Ok(Self::Xbox(Xbox::new()?)),
-            Gamepad::DualShock4 => Ok(Self::DualShock4(DualShock4::new()?)),
+            Gamepad::DualShock4 => Ok(Self::DualShock4(DualShock4::new(slot)?)),
             Gamepad::None => unreachable!("none has no virtual gamepad"),
         }
     }

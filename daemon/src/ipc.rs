@@ -337,7 +337,7 @@ fn write_message(stream: &UnixStream, message: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use scd::ipc::{Client, Status};
+    use scd::ipc::{Client, ControllerStatus, Status};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
 
@@ -377,11 +377,13 @@ mod tests {
         let command = commands.recv_timeout(Duration::from_secs(1)).unwrap();
         assert!(matches!(command.request, Request::Status));
         let status = Status {
-            connected: true,
-            mode: "desktop".into(),
-            battery_percent: Some(75),
-            charging: Some(false),
-            device: Some("test controller".into()),
+            controllers: vec![ControllerStatus {
+                slot: 0,
+                mode: "desktop".into(),
+                battery_percent: Some(75),
+                charging: Some(false),
+                device: "test controller".into(),
+            }],
         };
         server.respond(
             command,

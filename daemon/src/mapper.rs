@@ -571,13 +571,6 @@ impl Mapper {
         })
     }
 
-    pub fn osk_bindings(&self) -> impl Iterator<Item = (Button, KeyCode)> + '_ {
-        self.config
-            .osk_bindings
-            .iter()
-            .map(|(input, key)| (*input, *key))
-    }
-
     pub fn active_osk_bindings(&self) -> impl Iterator<Item = Button> + '_ {
         self.config
             .osk_bindings

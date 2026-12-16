@@ -21,6 +21,7 @@ pub struct Device {
     file: File,
     slots: Vec<Slot>,
     claimed: Vec<u8>,
+    poll_cursor: usize,
 }
 
 struct Slot {
@@ -106,6 +107,7 @@ impl Device {
             file,
             slots: Vec::new(),
             claimed: Vec::new(),
+            poll_cursor: 0,
         };
         for interface in interfaces {
             device.claim(interface)?;
@@ -122,16 +124,13 @@ impl Device {
         Ok(device)
     }
 
-    pub fn poll(
-        &mut self,
-        active: Option<usize>,
-        report: &mut [u8; 64],
-    ) -> io::Result<Option<(usize, usize)>> {
+    pub fn poll(&mut self, report: &mut [u8; 64]) -> io::Result<Option<(usize, usize)>> {
         self.reap()?;
-        if !self.slots.iter().enumerate().any(|(index, slot)| {
-            active.is_none_or(|active| active == index)
-                && slot.input.iter().any(|transfer| !transfer.pending)
-        }) {
+        if !self
+            .slots
+            .iter()
+            .any(|slot| slot.input.iter().any(|transfer| !transfer.pending))
+        {
             let mut poll = libc::pollfd {
                 fd: self.file.as_raw_fd(),
                 events: libc::POLLOUT,
@@ -147,10 +146,8 @@ impl Device {
                 self.reap()?;
             }
         }
-        for index in 0..self.slots.len() {
-            if active.is_some_and(|active| active != index) {
-                continue;
-            }
+        for offset in 0..self.slots.len() {
+            let index = (self.poll_cursor + offset) % self.slots.len();
             for transfer in &mut self.slots[index].input {
                 if transfer.pending {
                     continue;
@@ -158,6 +155,7 @@ impl Device {
                 let length = transfer.result()?;
                 report[..length].copy_from_slice(&transfer.buffer[..length]);
                 transfer.submit(self.file.as_raw_fd(), 64)?;
+                self.poll_cursor = (index + 1) % self.slots.len();
                 return Ok(Some((index, length)));
             }
         }

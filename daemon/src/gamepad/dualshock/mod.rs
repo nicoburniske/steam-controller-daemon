@@ -120,11 +120,11 @@ impl Default for State {
 }
 
 impl DualShock4 {
-    pub fn new() -> Result<Self> {
+    pub fn new(slot: usize) -> Result<Self> {
         let state = State::default();
-        let transport = Transport::new(state.usb_report(0))?;
+        let transport = Transport::new(state.usb_report(0), slot)?;
         log::info!(
-            "created wired DualShock 4 054c:09cc with {}-byte descriptor",
+            "created wired DualShock 4 054c:09cc for slot {slot} with {}-byte descriptor",
             REPORT_DESCRIPTOR.len()
         );
         Ok(Self {

@@ -8,11 +8,16 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Status {
-    pub connected: bool,
+    pub controllers: Vec<ControllerStatus>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ControllerStatus {
+    pub slot: u8,
     pub mode: String,
     pub battery_percent: Option<u8>,
     pub charging: Option<bool>,
-    pub device: Option<String>,
+    pub device: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
@@ -100,10 +105,17 @@ pub struct OskStream {
 pub enum Request {
     Status,
     ModeSet {
+        #[serde(default)]
+        slot: Option<u8>,
         name: String,
     },
-    ModeNext,
+    ModeNext {
+        #[serde(default)]
+        slot: Option<u8>,
+    },
     Haptic {
+        #[serde(default)]
+        slot: Option<u8>,
         haptic: Haptic,
     },
     ConfigApply {
@@ -282,16 +294,16 @@ impl Client {
         }
     }
 
-    pub fn set_mode(&self, name: String) -> Result<()> {
-        self.request_done(Request::ModeSet { name })
+    pub fn set_mode(&self, slot: Option<u8>, name: String) -> Result<()> {
+        self.request_done(Request::ModeSet { slot, name })
     }
 
-    pub fn next_mode(&self) -> Result<()> {
-        self.request_done(Request::ModeNext)
+    pub fn next_mode(&self, slot: Option<u8>) -> Result<()> {
+        self.request_done(Request::ModeNext { slot })
     }
 
-    pub fn play_haptic(&self, haptic: Haptic) -> Result<()> {
-        self.request_done(Request::Haptic { haptic })
+    pub fn play_haptic(&self, slot: Option<u8>, haptic: Haptic) -> Result<()> {
+        self.request_done(Request::Haptic { slot, haptic })
     }
 
     pub fn apply_config(&self, source: String) -> Result<()> {

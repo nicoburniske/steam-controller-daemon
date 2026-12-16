@@ -44,10 +44,11 @@ pub struct Transport {
 }
 
 impl Transport {
-    pub fn new(report: [u8; 64]) -> io::Result<Self> {
+    pub fn new(report: [u8; 64], slot: usize) -> io::Result<Self> {
+        let devid = DEVID + u32::try_from(slot).map_err(io::Error::other)?;
         let (shutdown_socket, attached_socket) = UnixStream::pair()?;
         let mut worker_socket = shutdown_socket.try_clone()?;
-        let port = attach(attached_socket.as_raw_fd())?;
+        let port = attach(attached_socket.as_raw_fd(), devid)?;
         drop(attached_socket);
 
         let report = Arc::new(Mutex::new(report));
@@ -55,9 +56,15 @@ impl Transport {
         let worker_report = report.clone();
         let worker_rumble = rumble.clone();
         let worker = match thread::Builder::new()
-            .name("scd-ds4-usbip".into())
+            .name(format!("scd-ds4-usbip-{slot}"))
             .spawn(move || {
-                let result = serve(&mut worker_socket, &worker_report, &worker_rumble);
+                let result = serve(
+                    &mut worker_socket,
+                    devid,
+                    slot as u8,
+                    &worker_report,
+                    &worker_rumble,
+                );
                 let _ = worker_socket.shutdown(std::net::Shutdown::Both);
                 result
             }) {
@@ -113,12 +120,12 @@ impl Drop for Transport {
     }
 }
 
-fn attach(socket: i32) -> io::Result<u16> {
+fn attach(socket: i32, devid: u32) -> io::Result<u16> {
     for _ in 0..8 {
         let port = free_port()?;
         match fs::write(
             format!("{VHCI_PATH}/attach"),
-            format!("{port} {socket} {DEVID} {USB_SPEED_FULL}"),
+            format!("{port} {socket} {devid} {USB_SPEED_FULL}"),
         ) {
             Ok(()) => return Ok(port),
             Err(error) if error.kind() == io::ErrorKind::ResourceBusy => continue,
@@ -165,6 +172,8 @@ fn detach(port: u16) -> io::Result<()> {
 
 fn serve(
     socket: &mut UnixStream,
+    expected_devid: u32,
+    slot: u8,
     report: &Mutex<[u8; 64]>,
     rumble: &Mutex<(u16, u16)>,
 ) -> io::Result<()> {
@@ -213,10 +222,10 @@ fn serve(
             socket.read_exact(&mut output)?;
         }
 
-        if devid != DEVID || !matches!(packet_count, 0 | u32::MAX) {
+        if devid != expected_devid || !matches!(packet_count, 0 | u32::MAX) {
             write_error(socket, header, libc::EINVAL)?;
         } else if endpoint == 0 {
-            match control(&request[40..48], &output, rumble) {
+            match control(&request[40..48], &output, slot, rumble) {
                 Ok(data) => write_reply(
                     socket,
                     USBIP_RET_SUBMIT,
@@ -249,7 +258,12 @@ fn serve(
     }
 }
 
-fn control(setup: &[u8], output: &[u8], rumble: &Mutex<(u16, u16)>) -> Result<Vec<u8>, i32> {
+fn control(
+    setup: &[u8],
+    output: &[u8],
+    slot: u8,
+    rumble: &Mutex<(u16, u16)>,
+) -> Result<Vec<u8>, i32> {
     let request_type = setup[0];
     let request = setup[1];
     let value = u16::from_le_bytes(setup[2..4].try_into().unwrap());
@@ -265,12 +279,15 @@ fn control(setup: &[u8], output: &[u8], rumble: &Mutex<(u16, u16)>) -> Result<Ve
         (0x81, 10) => vec![0],
         (0x00, 5 | 9) | (0x01, 11) | (0x02, 1) => vec![],
         (0xa1, 1) => match value as u8 {
-            0x02 => super::CALIBRATION.as_slice(),
-            0x12 => super::PAIRING.as_slice(),
-            0xa3 => super::FIRMWARE.as_slice(),
+            0x02 => super::CALIBRATION.to_vec(),
+            0x12 => {
+                let mut pairing = *super::PAIRING;
+                pairing[1] = pairing[1].wrapping_add(slot);
+                pairing.to_vec()
+            }
+            0xa3 => super::FIRMWARE.to_vec(),
             _ => return Err(libc::EPIPE),
-        }
-        .to_vec(),
+        },
         (0xa1, 2 | 3) => vec![0],
         (0x21, 9) => {
             if value as u8 == 0x05 {
@@ -383,19 +400,23 @@ mod tests {
     fn answers_enumeration_and_hid_control_requests() {
         let rumble = Mutex::new((0, 0));
         assert_eq!(
-            control(&[0x80, 6, 0, 1, 0, 0, 18, 0], &[], &rumble).unwrap(),
+            control(&[0x80, 6, 0, 1, 0, 0, 18, 0], &[], 0, &rumble).unwrap(),
             DEVICE_DESCRIPTOR
         );
         assert_eq!(
-            control(&[0x80, 6, 0, 2, 0, 0, 9, 0], &[], &rumble).unwrap(),
+            control(&[0x80, 6, 0, 2, 0, 0, 9, 0], &[], 0, &rumble).unwrap(),
             CONFIGURATION_DESCRIPTOR[..9]
         );
         assert_eq!(
-            control(&[0xa1, 1, 2, 3, 0, 0, 37, 0], &[], &rumble).unwrap(),
+            control(&[0xa1, 1, 2, 3, 0, 0, 37, 0], &[], 0, &rumble).unwrap(),
             super::super::CALIBRATION
         );
         assert_eq!(
-            control(&[0xa1, 1, 0x12, 3, 0, 0, 16, 0], &[], &rumble).unwrap(),
+            control(&[0xa1, 1, 0x12, 3, 0, 0, 16, 0], &[], 0, &rumble).unwrap(),
+            super::super::PAIRING
+        );
+        assert_ne!(
+            control(&[0xa1, 1, 0x12, 3, 0, 0, 16, 0], &[], 1, &rumble).unwrap(),
             super::super::PAIRING
         );
     }
@@ -409,7 +430,7 @@ mod tests {
         report[4] = 0x12;
         report[5] = 0x34;
         assert_eq!(
-            control(&[0x21, 9, 5, 2, 0, 0, 32, 0], &report, &rumble),
+            control(&[0x21, 9, 5, 2, 0, 0, 32, 0], &report, 0, &rumble),
             Ok(vec![])
         );
         assert_eq!(*rumble.lock().unwrap(), (0x3434, 0x1212));

@@ -8,9 +8,6 @@ use scd::config::{Gamepad, MouseButton, is_keyboard_key};
 use scd::protocol::{ControllerState, Trackpad};
 
 pub struct Outputs {
-    gamepad: Option<VirtualGamepad>,
-    gamepad_type: Gamepad,
-    pending_rumble_stop: bool,
     keyboard: VirtualDevice,
     left_shift_held: bool,
     right_shift_held: bool,
@@ -19,8 +16,16 @@ pub struct Outputs {
     scroll_remainder: [f32; 2],
 }
 
+pub struct GamepadOutput {
+    slot: usize,
+    gamepad: Option<VirtualGamepad>,
+    gamepad_type: Gamepad,
+    active: bool,
+    pending_rumble_stop: bool,
+}
+
 impl Outputs {
-    pub fn new(gamepad: Gamepad) -> Result<Self> {
+    pub fn new() -> Result<Self> {
         let mut keyboard_keys = AttributeSet::<KeyCode>::new();
         for code in 1..=0x2ff {
             let key = KeyCode::new(code);
@@ -57,33 +62,14 @@ impl Outputs {
             .with_relative_axes(&mouse_axes)?
             .build()?;
 
-        let mut outputs = Self {
-            gamepad: None,
-            gamepad_type: Gamepad::None,
-            pending_rumble_stop: false,
+        Ok(Self {
             keyboard,
             left_shift_held: false,
             right_shift_held: false,
             mouse,
             mouse_remainder: [0.0; 2],
             scroll_remainder: [0.0; 2],
-        };
-        outputs.set_gamepad(gamepad)?;
-        Ok(outputs)
-    }
-
-    pub fn set_gamepad(&mut self, gamepad: Gamepad) -> Result<()> {
-        if gamepad == self.gamepad_type {
-            return Ok(());
-        }
-        self.pending_rumble_stop |= self.gamepad.take().is_some();
-        self.gamepad_type = Gamepad::None;
-        self.gamepad = match gamepad {
-            Gamepad::None => None,
-            Gamepad::Xbox | Gamepad::DualShock4 => Some(VirtualGamepad::new(gamepad)?),
-        };
-        self.gamepad_type = gamepad;
-        Ok(())
+        })
     }
 
     pub fn emit(&mut self, command: &Output) -> Result<()> {
@@ -118,18 +104,6 @@ impl Outputs {
                     i32::from(*pressed),
                 )])?)
             }
-            Output::GamepadButton { button, pressed } => {
-                let Some(gamepad) = &mut self.gamepad else {
-                    return Ok(());
-                };
-                gamepad.emit_button(*button, *pressed)
-            }
-            Output::GamepadAxis { axis, value } => {
-                let Some(gamepad) = &mut self.gamepad else {
-                    return Ok(());
-                };
-                gamepad.emit_axis(*axis, *value)
-            }
             Output::MouseMotion { x, y } => Self::emit_relative(
                 &mut self.mouse,
                 &mut self.mouse_remainder,
@@ -142,9 +116,11 @@ impl Outputs {
                 [RelativeAxisCode::REL_HWHEEL, RelativeAxisCode::REL_WHEEL],
                 [*x, *y],
             ),
-            Output::KeyboardToggle | Output::ModeChanged { .. } | Output::TrackpadHaptic { .. } => {
-                Ok(())
-            }
+            Output::GamepadButton { .. }
+            | Output::GamepadAxis { .. }
+            | Output::KeyboardToggle
+            | Output::ModeChanged { .. }
+            | Output::TrackpadHaptic { .. } => Ok(()),
         }
     }
 
@@ -161,28 +137,6 @@ impl Outputs {
                 InputEvent::new(EventType::KEY.0, key.code(), 1),
                 InputEvent::new(EventType::KEY.0, key.code(), 0),
             ])?)
-        }
-    }
-
-    pub fn poll_rumble(&mut self) -> Result<Option<(u16, u16)>> {
-        if self.pending_rumble_stop {
-            self.pending_rumble_stop = false;
-            return Ok(Some((0, 0)));
-        }
-        self.gamepad
-            .as_mut()
-            .map_or(Ok(None), VirtualGamepad::poll_rumble)
-    }
-
-    pub fn update_gamepad_source(&mut self, state: &ControllerState, touchpad: Option<Trackpad>) {
-        if let Some(VirtualGamepad::DualShock4(gamepad)) = &mut self.gamepad {
-            gamepad.update_source(state, touchpad);
-        }
-    }
-
-    pub fn set_gamepad_battery(&mut self, percent: u8) {
-        if let Some(VirtualGamepad::DualShock4(gamepad)) = &mut self.gamepad {
-            gamepad.set_battery(percent);
         }
     }
 
@@ -204,5 +158,80 @@ impl Outputs {
             InputEvent::new(EventType::RELATIVE.0, axes[0].0, output[0]),
             InputEvent::new(EventType::RELATIVE.0, axes[1].0, output[1]),
         ])?)
+    }
+}
+
+impl GamepadOutput {
+    pub fn new(slot: usize) -> Self {
+        Self {
+            slot,
+            gamepad: None,
+            gamepad_type: Gamepad::None,
+            active: false,
+            pending_rumble_stop: false,
+        }
+    }
+
+    pub fn set_gamepad(&mut self, gamepad: Gamepad) -> Result<()> {
+        match gamepad {
+            Gamepad::None => {
+                if self.active && self.gamepad.is_some() {
+                    self.pending_rumble_stop = true;
+                }
+                self.active = false;
+                Ok(())
+            }
+            Gamepad::Xbox | Gamepad::DualShock4 => {
+                self.active = true;
+                if gamepad == self.gamepad_type {
+                    return Ok(());
+                }
+                self.pending_rumble_stop |= self.gamepad.take().is_some();
+                self.gamepad_type = Gamepad::None;
+                self.gamepad = Some(VirtualGamepad::new(gamepad, self.slot)?);
+                self.gamepad_type = gamepad;
+                Ok(())
+            }
+        }
+    }
+
+    pub fn emit(&mut self, command: &Output) -> Result<()> {
+        let Some(gamepad) = &mut self.gamepad else {
+            return Ok(());
+        };
+        match command {
+            Output::GamepadButton { button, pressed } => gamepad.emit_button(*button, *pressed),
+            Output::GamepadAxis { axis, value } => gamepad.emit_axis(*axis, *value),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn poll_rumble(&mut self) -> Result<Option<(u16, u16)>> {
+        let polled = self
+            .gamepad
+            .as_mut()
+            .map_or(Ok(None), VirtualGamepad::poll_rumble)?;
+        if self.pending_rumble_stop {
+            self.pending_rumble_stop = false;
+            return Ok(Some((0, 0)));
+        }
+        if !self.active {
+            return Ok(None);
+        }
+        Ok(polled)
+    }
+
+    pub fn update_source(&mut self, state: &ControllerState, touchpad: Option<Trackpad>) {
+        if self.active
+            && let Some(VirtualGamepad::DualShock4(gamepad)) = &mut self.gamepad
+        {
+            gamepad.update_source(state, touchpad);
+        }
+    }
+
+    pub fn set_battery(&mut self, percent: u8) {
+        if let Some(VirtualGamepad::DualShock4(gamepad)) = &mut self.gamepad {
+            gamepad.set_battery(percent);
+        }
     }
 }
