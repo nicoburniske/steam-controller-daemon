@@ -19,7 +19,6 @@ pub struct Outputs {
 pub struct GamepadOutput {
     slot: usize,
     gamepad: Option<VirtualGamepad>,
-    gamepad_type: Gamepad,
     active: bool,
     pending_rumble_stop: bool,
 }
@@ -166,33 +165,24 @@ impl GamepadOutput {
         Self {
             slot,
             gamepad: None,
-            gamepad_type: Gamepad::None,
             active: false,
             pending_rumble_stop: false,
         }
     }
 
     pub fn set_gamepad(&mut self, gamepad: Gamepad) -> Result<()> {
-        match gamepad {
-            Gamepad::None => {
-                if self.active && self.gamepad.is_some() {
-                    self.pending_rumble_stop = true;
-                }
-                self.active = false;
-                Ok(())
-            }
-            Gamepad::Xbox | Gamepad::DualShock4 => {
-                self.active = true;
-                if gamepad == self.gamepad_type {
-                    return Ok(());
-                }
-                self.pending_rumble_stop |= self.gamepad.take().is_some();
-                self.gamepad_type = Gamepad::None;
-                self.gamepad = Some(VirtualGamepad::new(gamepad, self.slot)?);
-                self.gamepad_type = gamepad;
-                Ok(())
-            }
+        if gamepad == Gamepad::None {
+            self.pending_rumble_stop |= self.active && self.gamepad.is_some();
+            self.active = false;
+            return Ok(());
         }
+        self.active = true;
+        if self.gamepad.as_ref().map(VirtualGamepad::kind) == Some(gamepad) {
+            return Ok(());
+        }
+        self.pending_rumble_stop |= self.gamepad.take().is_some();
+        self.gamepad = Some(VirtualGamepad::new(gamepad, self.slot)?);
+        Ok(())
     }
 
     pub fn emit(&mut self, command: &Output) -> Result<()> {

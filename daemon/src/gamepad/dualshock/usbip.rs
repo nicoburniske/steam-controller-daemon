@@ -45,10 +45,10 @@ pub struct Transport {
 
 impl Transport {
     pub fn new(report: [u8; 64], slot: usize) -> io::Result<Self> {
-        let devid = DEVID + u32::try_from(slot).map_err(io::Error::other)?;
+        let slot = u8::try_from(slot).map_err(io::Error::other)?;
         let (shutdown_socket, attached_socket) = UnixStream::pair()?;
         let mut worker_socket = shutdown_socket.try_clone()?;
-        let port = attach(attached_socket.as_raw_fd(), devid)?;
+        let port = attach(attached_socket.as_raw_fd(), DEVID + u32::from(slot))?;
         drop(attached_socket);
 
         let report = Arc::new(Mutex::new(report));
@@ -58,13 +58,7 @@ impl Transport {
         let worker = match thread::Builder::new()
             .name(format!("scd-ds4-usbip-{slot}"))
             .spawn(move || {
-                let result = serve(
-                    &mut worker_socket,
-                    devid,
-                    slot as u8,
-                    &worker_report,
-                    &worker_rumble,
-                );
+                let result = serve(&mut worker_socket, slot, &worker_report, &worker_rumble);
                 let _ = worker_socket.shutdown(std::net::Shutdown::Both);
                 result
             }) {
@@ -172,7 +166,6 @@ fn detach(port: u16) -> io::Result<()> {
 
 fn serve(
     socket: &mut UnixStream,
-    expected_devid: u32,
     slot: u8,
     report: &Mutex<[u8; 64]>,
     rumble: &Mutex<(u16, u16)>,
@@ -222,7 +215,7 @@ fn serve(
             socket.read_exact(&mut output)?;
         }
 
-        if devid != expected_devid || !matches!(packet_count, 0 | u32::MAX) {
+        if devid != DEVID + u32::from(slot) || !matches!(packet_count, 0 | u32::MAX) {
             write_error(socket, header, libc::EINVAL)?;
         } else if endpoint == 0 {
             match control(&request[40..48], &output, slot, rumble) {

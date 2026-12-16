@@ -20,7 +20,6 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::thread;
 use std::time::{Duration, Instant};
 
 #[derive(Parser)]
@@ -41,6 +40,42 @@ struct Controller {
     last_rumble: Instant,
 }
 
+impl Controller {
+    fn emit(
+        &mut self,
+        slot: usize,
+        mapped: &mut Vec<Output>,
+        outputs: &mut Outputs,
+        device: &mut DeviceManager,
+    ) -> Result<()> {
+        for output in mapped.drain(..) {
+            match output {
+                Output::ModeChanged { name, haptic } => {
+                    log::info!("slot {slot} active mode: {name}");
+                    self.gamepad.set_gamepad(self.mapper.gamepad())?;
+                    if let Some(haptic) = haptic {
+                        device.play_haptic(slot, haptic);
+                    }
+                }
+                Output::TrackpadHaptic { pad } => {
+                    device.play_haptic(
+                        slot,
+                        scd::protocol::Haptic::TrackpadClick {
+                            trackpad: pad,
+                            gain: -15,
+                        },
+                    );
+                }
+                Output::GamepadButton { .. } | Output::GamepadAxis { .. } => {
+                    self.gamepad.emit(&output)?;
+                }
+                output => outputs.emit(&output)?,
+            }
+        }
+        Ok(())
+    }
+}
+
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let Args { config, socket } = Args::parse();
@@ -52,6 +87,7 @@ fn main() -> Result<()> {
     let mut device = DeviceManager::new();
     device.set_trackpad_click_pressure(config.click_pressure);
     let mut controllers: [Option<Controller>; SLOT_COUNT] = [const { None }; SLOT_COUNT];
+    let mut events = Vec::new();
     let mut mapped = Vec::new();
     let mut outputs = Outputs::new()?;
     let (mut ipc, commands) = Server::bind(socket)?;
@@ -65,54 +101,36 @@ fn main() -> Result<()> {
     );
     ipc.publish_osk(keyboard);
     let mut keyboard_closed_at: Option<Instant> = None;
-    let mut last_lizard_refresh = Instant::now();
 
-    log::info!(
-        "default mode: {}",
-        config.mode_name(config.default_mode)
-    );
+    log::info!("default mode: {}", config.mode_name(config.default_mode));
     while !terminated.load(Ordering::Relaxed) {
         for command in commands.try_iter().take(32) {
             let response = match &command.request {
                 Request::Status => {
-                    let mut list = Vec::new();
-                    for (slot, controller) in controllers.iter().enumerate() {
-                        let Some(controller) = controller else {
-                            continue;
-                        };
-                        let Some(name) = device.device_name(slot) else {
-                            continue;
-                        };
-                        list.push(ControllerStatus {
-                            slot: slot as u8,
-                            mode: controller.mapper.active_mode().to_owned(),
-                            battery_percent: controller.battery,
-                            charging: controller.charging,
-                            device: name,
-                        });
-                    }
+                    let controllers = controllers
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(slot, controller)| {
+                            let controller = controller.as_ref()?;
+                            Some(ControllerStatus {
+                                slot: slot as u8,
+                                mode: controller.mapper.active_mode().to_owned(),
+                                battery_percent: controller.battery,
+                                charging: controller.charging,
+                                device: device.device_name(slot)?,
+                            })
+                        })
+                        .collect();
                     Response::Status {
-                        status: Status { controllers: list },
+                        status: Status { controllers },
                     }
                 }
                 Request::ModeSet { slot, name } => match resolve_slot(*slot, &controllers) {
                     Ok(slot) => {
-                        let result = controllers[slot]
-                            .as_mut()
-                            .unwrap()
-                            .mapper
-                            .set_mode(name, &mut mapped);
-                        match result {
+                        let controller = controllers[slot].as_mut().unwrap();
+                        match controller.mapper.set_mode(name, &mut mapped) {
                             Ok(()) => {
-                                emit(
-                                    slot,
-                                    &mut mapped,
-                                    &mut controllers,
-                                    &mut outputs,
-                                    &mut device,
-                                    &mut keyboard,
-                                    &mut osk_owner,
-                                )?;
+                                controller.emit(slot, &mut mapped, &mut outputs, &mut device)?;
                                 publish_keyboard(&controllers, osk_owner, &mut keyboard, &mut ipc);
                                 Response::Done
                             }
@@ -125,20 +143,9 @@ fn main() -> Result<()> {
                 },
                 Request::ModeNext { slot } => match resolve_slot(*slot, &controllers) {
                     Ok(slot) => {
-                        controllers[slot]
-                            .as_mut()
-                            .unwrap()
-                            .mapper
-                            .next_mode(&mut mapped);
-                        emit(
-                            slot,
-                            &mut mapped,
-                            &mut controllers,
-                            &mut outputs,
-                            &mut device,
-                            &mut keyboard,
-                            &mut osk_owner,
-                        )?;
+                        let controller = controllers[slot].as_mut().unwrap();
+                        controller.mapper.next_mode(&mut mapped);
+                        controller.emit(slot, &mut mapped, &mut outputs, &mut device)?;
                         publish_keyboard(&controllers, osk_owner, &mut keyboard, &mut ipc);
                         Response::Done
                     }
@@ -161,18 +168,10 @@ fn main() -> Result<()> {
                                 .iter()
                                 .map(|(&button, &key)| (button, key)),
                         );
-                        for slot in 0..SLOT_COUNT {
-                            if let Some(controller) = &mut controllers[slot] {
+                        for (slot, controller) in controllers.iter_mut().enumerate() {
+                            if let Some(controller) = controller {
                                 controller.mapper.reload(config.clone(), &mut mapped);
-                                emit(
-                                    slot,
-                                    &mut mapped,
-                                    &mut controllers,
-                                    &mut outputs,
-                                    &mut device,
-                                    &mut keyboard,
-                                    &mut osk_owner,
-                                )?;
+                                controller.emit(slot, &mut mapped, &mut outputs, &mut device)?;
                             }
                         }
                         publish_keyboard(&controllers, osk_owner, &mut keyboard, &mut ipc);
@@ -192,15 +191,7 @@ fn main() -> Result<()> {
                             && let Some(controller) = &mut controllers[slot]
                         {
                             controller.mapper.suspend(&mut mapped);
-                            emit(
-                                slot,
-                                &mut mapped,
-                                &mut controllers,
-                                &mut outputs,
-                                &mut device,
-                                &mut keyboard,
-                                &mut osk_owner,
-                            )?;
+                            controller.emit(slot, &mut mapped, &mut outputs, &mut device)?;
                         }
                         keyboard.set_visible(false);
                         keyboard_closed_at = None;
@@ -237,7 +228,8 @@ fn main() -> Result<()> {
             ipc.respond(command, response);
         }
 
-        if let Some(event) = device.poll() {
+        device.poll(&mut events);
+        for event in events.drain(..) {
             match event {
                 DeviceEvent::State { slot, state } => {
                     if controllers[slot].is_none() {
@@ -256,22 +248,41 @@ fn main() -> Result<()> {
                     }
                     let was_visible = keyboard.visible;
                     let osk_active = keyboard.visible && osk_owner == Some(slot);
+                    let controller = controllers[slot].as_mut().unwrap();
+                    controller.mapper.process(&state, osk_active, &mut mapped);
+                    controller
+                        .gamepad
+                        .update_source(&state, controller.mapper.gamepad_touchpad());
+
+                    let mut suspend_owner = None;
+                    if mapped
+                        .iter()
+                        .any(|output| matches!(output, Output::KeyboardToggle))
                     {
-                        let controller = controllers[slot].as_mut().unwrap();
-                        controller.mapper.process(&state, osk_active, &mut mapped);
-                        controller
-                            .gamepad
-                            .update_source(&state, controller.mapper.gamepad_touchpad());
+                        mapped.retain(|output| !matches!(output, Output::KeyboardToggle));
+                        if keyboard.visible {
+                            if let Some(owner) = osk_owner.take() {
+                                if owner == slot {
+                                    controller.mapper.suspend(&mut mapped);
+                                } else {
+                                    suspend_owner = Some(owner);
+                                }
+                            }
+                            keyboard.set_visible(false);
+                        } else {
+                            controller.mapper.suspend(&mut mapped);
+                            keyboard.set_visible(true);
+                            osk_owner = Some(slot);
+                        }
                     }
-                    emit(
-                        slot,
-                        &mut mapped,
-                        &mut controllers,
-                        &mut outputs,
-                        &mut device,
-                        &mut keyboard,
-                        &mut osk_owner,
-                    )?;
+                    controller.emit(slot, &mut mapped, &mut outputs, &mut device)?;
+                    if let Some(owner) = suspend_owner
+                        && let Some(owner_controller) = &mut controllers[owner]
+                    {
+                        owner_controller.mapper.suspend(&mut mapped);
+                        owner_controller.emit(owner, &mut mapped, &mut outputs, &mut device)?;
+                    }
+
                     match (was_visible, keyboard.visible) {
                         (true, false) => keyboard_closed_at = Some(Instant::now()),
                         (false, true) => keyboard_closed_at = None,
@@ -325,10 +336,6 @@ fn main() -> Result<()> {
             }
         }
 
-        if device.any_connected() && last_lizard_refresh.elapsed() >= Duration::from_secs(3) {
-            device.suppress_lizard_mode();
-            last_lizard_refresh = Instant::now();
-        }
         for (slot, controller) in controllers.iter_mut().enumerate() {
             let Some(controller) = controller else {
                 continue;
@@ -343,9 +350,6 @@ fn main() -> Result<()> {
                 device.rumble(slot, controller.rumble.0, controller.rumble.1);
                 controller.last_rumble = Instant::now();
             }
-        }
-        if !device.any_connected() {
-            thread::sleep(Duration::from_millis(1));
         }
     }
     Ok(())
@@ -374,75 +378,6 @@ fn resolve_slot(
         }
         found.ok_or_else(|| "no controller connected".into())
     }
-}
-
-fn emit(
-    slot: usize,
-    mapped: &mut Vec<Output>,
-    controllers: &mut [Option<Controller>; SLOT_COUNT],
-    outputs: &mut Outputs,
-    device: &mut DeviceManager,
-    keyboard: &mut OskState,
-    osk_owner: &mut Option<usize>,
-) -> Result<()> {
-    if mapped
-        .iter()
-        .any(|output| matches!(output, Output::KeyboardToggle))
-    {
-        mapped.retain(|output| !matches!(output, Output::KeyboardToggle));
-        if keyboard.visible {
-            if let Some(owner) = osk_owner.take() {
-                if owner == slot {
-                    if let Some(controller) = &mut controllers[slot] {
-                        controller.mapper.suspend(mapped);
-                    }
-                } else if let Some(owner_controller) = &mut controllers[owner] {
-                    let mut released = Vec::new();
-                    owner_controller.mapper.suspend(&mut released);
-                    for output in released {
-                        owner_controller.gamepad.emit(&output)?;
-                        outputs.emit(&output)?;
-                    }
-                }
-            }
-            keyboard.set_visible(false);
-        } else {
-            if let Some(controller) = &mut controllers[slot] {
-                controller.mapper.suspend(mapped);
-            }
-            keyboard.set_visible(true);
-            *osk_owner = Some(slot);
-        }
-    }
-    let Some(controller) = &mut controllers[slot] else {
-        mapped.clear();
-        return Ok(());
-    };
-    for output in mapped.drain(..) {
-        match output {
-            Output::ModeChanged { name, haptic } => {
-                log::info!("slot {slot} active mode: {name}");
-                controller.gamepad.set_gamepad(controller.mapper.gamepad())?;
-                if let Some(haptic) = haptic {
-                    device.play_haptic(slot, haptic);
-                }
-            }
-            Output::TrackpadHaptic { pad } => {
-                device.play_haptic(
-                    slot,
-                    scd::protocol::Haptic::TrackpadClick {
-                        trackpad: pad,
-                        gain: -15,
-                    },
-                );
-            }
-            Output::GamepadButton { .. } | Output::GamepadAxis { .. } => {
-                controller.gamepad.emit(&output)?;
-            }
-            output => outputs.emit(&output)?,
-        }
-    }
-    Ok(())
 }
 
 fn sync_keyboard(

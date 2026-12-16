@@ -23,6 +23,13 @@ impl VirtualGamepad {
         }
     }
 
+    pub fn kind(&self) -> Gamepad {
+        match self {
+            Self::Xbox(_) => Gamepad::Xbox,
+            Self::DualShock4(_) => Gamepad::DualShock4,
+        }
+    }
+
     pub fn emit_button(&mut self, button: GamepadButton, pressed: bool) -> Result<()> {
         match self {
             Self::Xbox(gamepad) => gamepad.emit_button(button, pressed),

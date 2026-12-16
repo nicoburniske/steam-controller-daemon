@@ -3,6 +3,7 @@ use scd::protocol::{
     imu_mode_report, lizard_mode_report, parse_report, trackpad_click_pressure_report,
 };
 use std::io;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::usb;
@@ -14,9 +15,9 @@ const CONTROL_TIMEOUT_MS: u32 = 10;
 pub struct DeviceManager {
     puck: Option<usb::Device>,
     slots: [Option<Instant>; SLOT_COUNT],
-    pending_disconnects: [bool; SLOT_COUNT],
     trackpad_click_pressure: u16,
     last_scan: Instant,
+    last_lizard_refresh: Instant,
 }
 
 pub enum DeviceEvent {
@@ -39,79 +40,99 @@ impl DeviceManager {
         let mut manager = Self {
             puck: None,
             slots: [None; SLOT_COUNT],
-            pending_disconnects: [false; SLOT_COUNT],
             trackpad_click_pressure: 25,
             last_scan: Instant::now() - Duration::from_secs(2),
+            last_lizard_refresh: Instant::now(),
         };
         manager.scan();
         manager
     }
 
-    pub fn poll(&mut self) -> Option<DeviceEvent> {
-        if let Some(event) = self.take_pending_disconnect() {
-            return Some(event);
-        }
-        if self.puck.is_none() && self.last_scan.elapsed() >= Duration::from_secs(1) {
-            self.scan();
+    pub fn poll(&mut self, events: &mut Vec<DeviceEvent>) {
+        if self.puck.is_none() {
+            if self.last_scan.elapsed() >= Duration::from_secs(1) {
+                self.scan();
+            }
+            if self.puck.is_none() {
+                thread::sleep(Duration::from_millis(1));
+                return;
+            }
         }
 
         for slot in 0..SLOT_COUNT {
             if self.slots[slot].is_some_and(|last| last.elapsed() >= Duration::from_millis(750)) {
                 self.slots[slot] = None;
-                return Some(DeviceEvent::Disconnected { slot });
+                events.push(DeviceEvent::Disconnected { slot });
             }
         }
 
-        let puck = self.puck.as_mut()?;
+        if self.last_lizard_refresh.elapsed() >= Duration::from_secs(3) {
+            let report = lizard_mode_report(false);
+            for slot in 0..SLOT_COUNT {
+                if self.slots[slot].is_some() {
+                    self.send_feature(slot, &report);
+                }
+            }
+            self.last_lizard_refresh = Instant::now();
+        }
+
+        let Some(puck) = self.puck.as_mut() else {
+            return;
+        };
         let mut report = [0; 64];
         let polled = match puck.poll(&mut report) {
             Ok(report) => report,
             Err(error) => {
                 log::warn!("controller read failed: {error}");
-                self.reset();
-                return self.take_pending_disconnect();
+                for slot in 0..SLOT_COUNT {
+                    if self.slots[slot].take().is_some() {
+                        events.push(DeviceEvent::Disconnected { slot });
+                    }
+                }
+                self.puck = None;
+                self.last_scan = Instant::now() - Duration::from_secs(2);
+                return;
             }
         };
-        let (slot, length) = polled?;
-        let parsed = parse_report(&report[..length])?;
+        let Some((slot, length)) = polled else {
+            return;
+        };
+        let Some(parsed) = parse_report(&report[..length]) else {
+            return;
+        };
         let interface = puck.interface(slot);
         match parsed {
-            Report::Disconnected if self.slots[slot].is_some() => {
-                self.slots[slot] = None;
-                Some(DeviceEvent::Disconnected { slot })
+            Report::Disconnected if self.slots[slot].take().is_some() => {
+                events.push(DeviceEvent::Disconnected { slot });
             }
-            Report::Disconnected => None,
+            Report::Disconnected => {}
             Report::State(state) => {
                 if self.slots[slot].is_none() {
-                    let mut configured = self.send_feature(slot, &lizard_mode_report(false))
-                        && self.send_feature(slot, &imu_mode_report(true));
-                    for pad in [Trackpad::Left, Trackpad::Right] {
-                        configured &= self.send_feature(
-                            slot,
-                            &trackpad_click_pressure_report(pad, self.trackpad_click_pressure),
-                        );
-                    }
+                    let configured = self.send_feature(slot, &lizard_mode_report(false))
+                        && self.send_feature(slot, &imu_mode_report(true))
+                        && [Trackpad::Left, Trackpad::Right].into_iter().all(|pad| {
+                            self.send_feature(
+                                slot,
+                                &trackpad_click_pressure_report(pad, self.trackpad_click_pressure),
+                            )
+                        });
                     if !configured {
-                        return self.take_pending_disconnect();
+                        return;
                     }
                     log::info!("controller connected on slot {slot} (puck interface {interface})");
                 }
                 self.slots[slot] = Some(Instant::now());
-                Some(DeviceEvent::State { slot, state })
+                events.push(DeviceEvent::State { slot, state });
             }
             Report::Battery { percent, charging } if self.slots[slot].is_some() => {
-                Some(DeviceEvent::Battery {
+                events.push(DeviceEvent::Battery {
                     slot,
                     percent,
                     charging,
-                })
+                });
             }
-            Report::Battery { .. } => None,
+            Report::Battery { .. } => {}
         }
-    }
-
-    pub fn any_connected(&self) -> bool {
-        self.slots.iter().any(Option::is_some)
     }
 
     pub fn device_name(&self, slot: usize) -> Option<String> {
@@ -121,16 +142,6 @@ impl DeviceManager {
             .map(|puck| format!("28de:1304 interface {}", puck.interface(slot)))
     }
 
-    pub fn suppress_lizard_mode(&mut self) {
-        let report = lizard_mode_report(false);
-        for slot in 0..SLOT_COUNT {
-            if self.slots[slot].is_some() && !self.send_feature(slot, &report) && self.puck.is_none()
-            {
-                break;
-            }
-        }
-    }
-
     pub fn set_trackpad_click_pressure(&mut self, pressure: u16) {
         self.trackpad_click_pressure = pressure;
         for slot in 0..SLOT_COUNT {
@@ -138,11 +149,7 @@ impl DeviceManager {
                 continue;
             }
             for pad in [Trackpad::Left, Trackpad::Right] {
-                if !self.send_feature(slot, &trackpad_click_pressure_report(pad, pressure))
-                    && self.puck.is_none()
-                {
-                    return;
-                }
+                self.send_feature(slot, &trackpad_click_pressure_report(pad, pressure));
             }
         }
     }
@@ -168,9 +175,6 @@ impl DeviceManager {
         let length = haptic.encode(&mut report);
         if let Err(error) = puck.write(slot, &report[..length]) {
             log::warn!("controller slot {slot} haptic write failed: {error}");
-            if is_device_gone(&error) {
-                self.reset();
-            }
         }
     }
 
@@ -190,27 +194,7 @@ impl DeviceManager {
         }
     }
 
-    fn reset(&mut self) {
-        for slot in 0..SLOT_COUNT {
-            if self.slots[slot].take().is_some() {
-                self.pending_disconnects[slot] = true;
-            }
-        }
-        self.puck = None;
-        self.last_scan = Instant::now() - Duration::from_secs(2);
-    }
-
-    fn take_pending_disconnect(&mut self) -> Option<DeviceEvent> {
-        for slot in 0..SLOT_COUNT {
-            if self.pending_disconnects[slot] {
-                self.pending_disconnects[slot] = false;
-                return Some(DeviceEvent::Disconnected { slot });
-            }
-        }
-        None
-    }
-
-    fn send_feature(&mut self, slot: usize, report: &[u8; 64]) -> bool {
+    fn send_feature(&self, slot: usize, report: &[u8; 64]) -> bool {
         let Some(puck) = &self.puck else {
             return false;
         };
@@ -218,18 +202,8 @@ impl DeviceManager {
             Ok(()) => true,
             Err(error) => {
                 log::warn!("controller slot {slot} feature write failed: {error}");
-                if is_device_gone(&error) {
-                    self.reset();
-                }
                 false
             }
         }
     }
-}
-
-fn is_device_gone(error: &io::Error) -> bool {
-    matches!(
-        error.raw_os_error(),
-        Some(libc::ENODEV | libc::ESHUTDOWN | libc::ENXIO)
-    )
 }

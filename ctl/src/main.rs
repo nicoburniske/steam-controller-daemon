@@ -156,49 +156,41 @@ fn main() -> scd::Result<()> {
             slot,
             action: Some(ModeAction::Next),
         } => client.next_mode(slot)?,
-        Command::Haptic { slot, haptic } => match haptic {
-            HapticCommand::Tone {
-                frequency,
-                duration_ms,
-                gain,
-            } => client.play_haptic(
-                slot,
-                Haptic::Tone {
+        Command::Haptic { slot, haptic } => {
+            let haptic = match haptic {
+                HapticCommand::Tone {
+                    frequency,
+                    duration_ms,
+                    gain,
+                } => Haptic::Tone {
                     gain,
                     frequency,
                     duration_ms,
                 },
-            )?,
-            HapticCommand::Sweep {
-                start_frequency,
-                end_frequency,
-                duration_ms,
-                gain,
-            } => client.play_haptic(
-                slot,
-                Haptic::LogSweep {
+                HapticCommand::Sweep {
+                    start_frequency,
+                    end_frequency,
+                    duration_ms,
+                    gain,
+                } => Haptic::LogSweep {
                     gain,
                     duration_ms,
                     start_frequency,
                     end_frequency,
                 },
-            )?,
-            HapticCommand::Pulse {
-                on_us,
-                off_us,
-                repeat,
-            } => client.play_haptic(
-                slot,
-                Haptic::Pulse {
+                HapticCommand::Pulse {
+                    on_us,
+                    off_us,
+                    repeat,
+                } => Haptic::Pulse {
                     on_us,
                     off_us,
                     repeat,
                 },
-            )?,
-            HapticCommand::Script { script, gain } => {
-                client.play_haptic(slot, Haptic::Script { script, gain })?
-            }
-        },
+                HapticCommand::Script { script, gain } => Haptic::Script { script, gain },
+            };
+            client.play_haptic(slot, haptic)?;
+        }
         Command::Config {
             action: ConfigAction::Apply { path },
         } => client.apply_config(fs::read_to_string(path)?)?,
