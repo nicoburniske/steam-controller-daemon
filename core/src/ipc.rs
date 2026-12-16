@@ -18,6 +18,8 @@ pub struct ControllerStatus {
     pub battery_percent: Option<u8>,
     pub charging: Option<bool>,
     pub device: String,
+    #[serde(default)]
+    pub firmware_build_time: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]

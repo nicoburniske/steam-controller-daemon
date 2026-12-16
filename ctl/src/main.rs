@@ -112,6 +112,9 @@ fn main() -> scd::Result<()> {
                 for controller in status.controllers {
                     println!("slot {}: {}", controller.slot, controller.device);
                     println!("  mode: {}", controller.mode);
+                    if let Some(firmware) = controller.firmware_build_time {
+                        println!("  firmware: {firmware}");
+                    }
                     if let Some(battery) = controller.battery_percent {
                         println!(
                             "  battery: {battery}%{}",

@@ -383,6 +383,7 @@ mod tests {
                 battery_percent: Some(75),
                 charging: Some(false),
                 device: "test controller".into(),
+                firmware_build_time: Some(1_700_000_000),
             }],
         };
         server.respond(

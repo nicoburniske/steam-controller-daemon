@@ -35,6 +35,28 @@ pub fn trackpad_click_pressure_report(trackpad: Trackpad, pressure: u16) -> [u8;
     )
 }
 
+pub fn get_attributes_report() -> [u8; 64] {
+    let mut report = [0; 64];
+    report[0] = 1;
+    report[1] = 0x83;
+    report
+}
+
+pub fn parse_firmware_build_time(report: &[u8]) -> Option<u32> {
+    let (length, start) = match report {
+        [1, 0x83, length, ..] => (usize::from(*length), 3usize),
+        [0x83, length, ..] => (usize::from(*length), 2usize),
+        _ => return None,
+    };
+    let end = start.checked_add(length)?.min(report.len());
+    for entry in report[start..end].chunks_exact(5) {
+        if entry[0] == 4 {
+            return Some(le_u32(entry, 1));
+        }
+    }
+    None
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Haptic {
@@ -529,5 +551,10 @@ mod tests {
         }
         .encode(&mut report);
         assert_eq!(&report[..length], &[0x81, 2, 0x71, 2, 0x71, 2, 48, 0]);
+
+        assert_eq!(&get_attributes_report()[..3], &[1, 0x83, 0]);
+        let mut attrs = [0; 64];
+        attrs[..13].copy_from_slice(&[1, 0x83, 10, 1, 4, 0x13, 0, 0, 4, 0x78, 0x56, 0x34, 0x12]);
+        assert_eq!(parse_firmware_build_time(&attrs), Some(0x1234_5678));
     }
 }

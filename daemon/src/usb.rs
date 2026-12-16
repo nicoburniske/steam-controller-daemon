@@ -212,6 +212,26 @@ impl Device {
         }
     }
 
+    pub fn control_in(&self, index: usize, data: &mut [u8], timeout_ms: u32) -> io::Result<usize> {
+        let interface = self.slots[index].interface;
+        let length = u16::try_from(data.len()).map_err(io::Error::other)?;
+        let mut transfer = Control {
+            request_type: 0xa1,
+            request: 1,
+            value: 0x0301,
+            index: u16::from(interface),
+            length,
+            timeout: timeout_ms,
+            data: data.as_mut_ptr().cast(),
+        };
+        let read = ioctl(
+            self.file.as_raw_fd(),
+            USBDEVFS_CONTROL as _,
+            (&raw mut transfer).cast(),
+        )?;
+        Ok(read as usize)
+    }
+
     pub fn interface(&self, index: usize) -> u8 {
         self.slots[index].interface
     }

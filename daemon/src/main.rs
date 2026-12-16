@@ -34,6 +34,7 @@ struct Args {
 struct Controller {
     mapper: Mapper,
     gamepad: GamepadOutput,
+    firmware_build_time: Option<u32>,
     battery: Option<u8>,
     charging: Option<bool>,
     rumble: (u16, u16),
@@ -118,6 +119,7 @@ fn main() -> Result<()> {
                                 battery_percent: controller.battery,
                                 charging: controller.charging,
                                 device: device.device_name(slot)?,
+                                firmware_build_time: controller.firmware_build_time,
                             })
                         })
                         .collect();
@@ -236,10 +238,16 @@ fn main() -> Result<()> {
                         let mapper = Mapper::new(config.clone());
                         let mut gamepad = GamepadOutput::new(slot);
                         gamepad.set_gamepad(mapper.gamepad())?;
-                        log::info!("slot {slot} active mode: {}", mapper.active_mode());
+                        let firmware_build_time = device.query_firmware(slot);
+                        log::info!(
+                            "slot {slot} active mode: {} (firmware: {:?})",
+                            mapper.active_mode(),
+                            firmware_build_time
+                        );
                         controllers[slot] = Some(Controller {
                             mapper,
                             gamepad,
+                            firmware_build_time,
                             battery: None,
                             charging: None,
                             rumble: (0, 0),

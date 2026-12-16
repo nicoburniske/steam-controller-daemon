@@ -1,6 +1,7 @@
 use scd::protocol::{
     ControllerState, Haptic, PROTEUS_PRODUCT_ID, Report, Trackpad, VALVE_VENDOR_ID,
-    imu_mode_report, lizard_mode_report, parse_report, trackpad_click_pressure_report,
+    get_attributes_report, imu_mode_report, lizard_mode_report, parse_firmware_build_time,
+    parse_report, trackpad_click_pressure_report,
 };
 use std::io;
 use std::thread;
@@ -140,6 +141,30 @@ impl DeviceManager {
             .get(slot)?
             .and(self.puck.as_ref())
             .map(|puck| format!("28de:1304 interface {}", puck.interface(slot)))
+    }
+
+    pub fn query_firmware(&self, slot: usize) -> Option<u32> {
+        let puck = self.puck.as_ref()?;
+        if !self.send_feature(slot, &get_attributes_report()) {
+            return None;
+        }
+        let mut response = [0; 64];
+        for _ in 0..10 {
+            thread::sleep(Duration::from_millis(5));
+            match puck.control_in(slot, &mut response, CONTROL_TIMEOUT_MS) {
+                Ok(length) => {
+                    if let Some(build_time) = parse_firmware_build_time(&response[..length]) {
+                        return Some(build_time);
+                    }
+                }
+                Err(error) if error.raw_os_error() == Some(libc::EPIPE) => {}
+                Err(error) => {
+                    log::warn!("controller slot {slot} feature read failed: {error}");
+                    return None;
+                }
+            }
+        }
+        None
     }
 
     pub fn set_trackpad_click_pressure(&mut self, pressure: u16) {
