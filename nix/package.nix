@@ -20,7 +20,7 @@ rustPlatform.buildRustPackage {
 
   cargoLock = {
     lockFile = ../Cargo.lock;
-    outputHashes."blit-0.1.0" = "sha256-/TFeyBCz9gcJG6tXX4QEUIgrdaKTYsHG6p+AjfizCIw=";
+    outputHashes."blit-ui-0.1.0" = "sha256-+c1UEhIccX+anW+pj0C1YRIHjeGgF5wyigebuf9tPVQ=";
   };
   RUSTC_BOOTSTRAP = "1";
   meta = {

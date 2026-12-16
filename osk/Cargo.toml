@@ -5,10 +5,11 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-blit = { git = "https://github.com/nicoburniske/blit", rev = "937579bbde8269d2627635f8fb82c39a0f250778" }
-blit-gui = { git = "https://github.com/nicoburniske/blit", rev = "937579bbde8269d2627635f8fb82c39a0f250778" }
-blit-cpu = { git = "https://github.com/nicoburniske/blit", rev = "937579bbde8269d2627635f8fb82c39a0f250778" }
-blit-text-fontdue = { git = "https://github.com/nicoburniske/blit", rev = "937579bbde8269d2627635f8fb82c39a0f250778" }
+blit = { package = "blit-ui", git = "https://github.com/nicoburniske/blit", rev = "3eb4fc3c841d80b90bee987d3bf1914bb10028ee" }
+blit-gui = { git = "https://github.com/nicoburniske/blit", rev = "3eb4fc3c841d80b90bee987d3bf1914bb10028ee" }
+blit-cpu = { git = "https://github.com/nicoburniske/blit", rev = "3eb4fc3c841d80b90bee987d3bf1914bb10028ee" }
+blit-widget = { git = "https://github.com/nicoburniske/blit", rev = "3eb4fc3c841d80b90bee987d3bf1914bb10028ee" }
+blit-text-parley = { git = "https://github.com/nicoburniske/blit", rev = "3eb4fc3c841d80b90bee987d3bf1914bb10028ee", default-features = false }
 clap.workspace = true
 env_logger.workspace = true
 evdev.workspace = true
